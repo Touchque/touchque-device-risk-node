@@ -1,0 +1,62 @@
+{
+  "name": "@touchque/device-risk-node",
+  "version": "1.0.0",
+  "description": "Official Node.js server SDK for Touchque Device Risk: check a browser's identification, read and search identifications, report site activity",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Touchque/touchque-device-risk-node.git"
+  },
+  "homepage": "https://touchque.com",
+  "license": "MIT",
+  "author": "Touchque",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "touchque",
+    "device-risk",
+    "device-intelligence",
+    "visitor-id",
+    "fraud",
+    "bot-detection",
+    "account-takeover"
+  ],
+  "dependencies": {
+    "axios": "^1.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "tsup": "^8.0.2",
+    "typescript": "^5.4.5",
+    "vitest": "^2.1.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

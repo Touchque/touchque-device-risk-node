@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to this project will be documented in this file. The
+format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [1.0.0] — 2026-11-24
+
+### Added
+- **Touchque Device Risk as its own SDK.** `new TouchqueDeviceRisk({ apiKey, apiSecret, baseUrl?, timeout? })` (or `TQ_API_KEY`, `TQ_API_SECRET`, `TQ_API_URL` from the environment) with its own signed client: the same HMAC-SHA256 request signing, headers, timeout, plaintext-http refusal and error classes as `@touchque/node` (`TouchqueAPIError`, `TouchqueFeatureError` and its three subclasses, `TouchqueNetworkError`, `TouchqueConfigError`). It does not depend on `@touchque/node`.
+- `check(requestId | options, { event, externalUsername, clientIp, deviceRisk })` (`POST /device-risk/check`), `getEvent(requestId)` (`GET /device-risk/events/:requestId`) and `searchEvents(filters)` (`GET /device-risk/events`), with the behaviour, validation and types they had as `tq.deviceRisk` in `@touchque/node` 5.x.
+- **`activity({ type, requestId?, visitorId?, clientIp?, externalUsername?, outcome?, card?, phone?, path? })`** (`POST /device-risk/activity`): what a visitor did that your server saw (`payment_attempt`, `login_failed`, `not_found`, `forbidden`, `otp_sent`, `code_failed`). The answer is `{ recorded, visitorId, pathClass?, signals }` with the abuse codes it raised (`abuse_card_testing`, `abuse_card_shared`, `abuse_login_failures`, `abuse_probing`, `abuse_otp_pumping`, `abuse_code_guessing`). A card is `{ bin, last4 }` only: a card number in any field of `card` throws a `TouchqueConfigError` before anything is sent, and no other field of the card object is sent. Types `DeviceRiskActivityOptions`, `DeviceRiskActivityResult`, `DeviceRiskActivityType`, `DeviceRiskActivityOutcome`, `DeviceRiskCard`, `DeviceRiskPathClass`, `DeviceRiskAbuseSignal`.
+- Typed answers: `suspect` (`DeviceRiskSuspect`: `score` 0-100, `band`, `wouldDo`, `mode: 'shadow'`, `reasons` with `code`, `points`, `by` and `text`) on `check()`, `getEvent()` and each `searchEvents()` item; `accountDevice` (`DeviceRiskAccountDevice`: `status` `known` | `likely` | `new` | `first`, `visitorId?`, `since?`) on `check()` and `getEvent()`; `matchedBy` (`DeviceRiskMatchedBy`) adds `fpc` (the first-party cookie). `check()` answers `null` for both when the server leaves them out.
+- `DeviceRiskBot` types what kind of bot: `type` (`ai_agent`, `automation`, `script` or null), `tools`, `agent` (`DeviceRiskBotAgent`: provider, name, category, identity `verified` | `unverified` | `claimed`) and `input`, all optional for older servers; `reasons` is `DeviceRiskBotReason[]`. `DeviceRiskSignal.code` documents `device_pointer_synthetic`, `device_new_storage_burst`, `device_network_signup_burst`, `device_input_synthetic` and `device_ai_agent`.
+- `DeviceRiskWebhookEvents` (`DEVICE_RISK_SIGNAL`, `DEVICE_RISK_ALERT`), moved from `WebhookEvents` of `@touchque/node`.

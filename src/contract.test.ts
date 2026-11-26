@@ -57,6 +57,18 @@ describe('Touchque Device Risk against the fake API', () => {
     await expect(dr.getEvent('../users')).rejects.toBeInstanceOf(TouchqueConfigError);
   });
 
+  test('the visitor\'s mark is the mark applied: step_up always, trusted only on a key or id match', async () => {
+    let v = (await dr.check(RID)).visitor!;
+    expect(v).toMatchObject({ status: 'none', mark: null });
+    await control('/__test/opts', { deviceMark: 'trusted' });
+    expect((await dr.check(RID)).visitor).toMatchObject({ status: 'trusted', mark: 'trusted', matchedBy: 'key' });
+    expect((await dr.check(FLAGGED)).visitor).toMatchObject({ status: 'trusted', mark: null, matchedBy: 'traits' });
+    expect((await dr.getEvent(RID)).visitor.mark).toBe('trusted');
+    await control('/__test/opts', { deviceMark: 'step_up' });
+    v = (await dr.check(FLAGGED)).visitor!;
+    expect(v).toMatchObject({ status: 'step_up', mark: 'step_up' });
+  });
+
   test('searchEvents() signs the query and pages with the opaque cursor', async () => {
     const first = await dr.searchEvents({ account: 'ada@example.com', stepUp: false, ip: '203.0.113.0/24', limit: 1 });
     expect(await read('/__test/last-device-risk-search')).toEqual({ account: 'ada@example.com', stepUp: 'false', ip: '203.0.113.0/24', limit: '1' });
@@ -70,6 +82,13 @@ describe('Touchque Device Risk against the fake API', () => {
       cursor = page.nextCursor;
     } while (cursor);
     expect(seen).toEqual(['dre_fakeEvent00000000003', 'dre_fakeEvent00000000002', 'dre_fakeEvent00000000001']);
+  });
+
+  test('searchEvents() sends the network filters signed, as the API takes them: networkKind, and shared as true or false', async () => {
+    await dr.searchEvents({ networkKind: 'education', shared: false, limit: 1 });
+    expect(await read('/__test/last-device-risk-search')).toEqual({ networkKind: 'education', shared: 'false', limit: '1' });
+    await dr.searchEvents({ networkKind: 'public_wifi', shared: true });
+    expect(await read('/__test/last-device-risk-search')).toEqual({ networkKind: 'public_wifi', shared: 'true' });
   });
 
   test('activity(): a declined payment is counted for the visitor', async () => {

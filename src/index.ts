@@ -17,10 +17,11 @@ import { TouchqueConfigError } from './errors';
 export * from './types';
 export * from './errors';
 export * from './DeviceRisk';
+export * from './botCheck';
 export { DEFAULT_BASE_URL } from './core/HttpClient';
 
 /** The SDK's version, as published on npm. */
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 
 function resolveConfig(config: Partial<TouchqueDeviceRiskConfig>): TouchqueDeviceRiskConfig {
   const env = typeof process !== 'undefined' ? process.env : {};
@@ -37,9 +38,9 @@ function resolveConfig(config: Partial<TouchqueDeviceRiskConfig>): TouchqueDevic
 }
 
 /**
- * The Touchque Device Risk client: `check()`, `getEvent()`, `searchEvents()`
- * and `activity()`, signed with your Touchque API key and secret (the same
- * key your other Touchque SDKs use).
+ * The Touchque Device Risk client: `check()`, `getEvent()`, `searchEvents()`,
+ * `activity()` and `botCheck()`, signed with your Touchque API key and secret
+ * (the same key your other Touchque SDKs use).
  */
 export class TouchqueDeviceRisk extends DeviceRisk {
   /**

@@ -1,8 +1,9 @@
 import { describe, test, expect, vi } from 'vitest';
-import { DeviceRisk, parseDeviceRiskActivity, parseDeviceRiskCheck } from './DeviceRisk';
+import { DEVICE_RISK_NETWORK_KINDS, DeviceRisk, parseDeviceRiskActivity, parseDeviceRiskCheck } from './DeviceRisk';
 import { TouchqueConfigError } from './errors';
 import { TouchqueDeviceRisk, DeviceRiskWebhookEvents } from './index';
 import type { HttpClient } from './core/HttpClient';
+import type { DeviceRiskBot, DeviceRiskBotReason, DeviceRiskBotTool, DeviceRiskNetwork, DeviceRiskNetworkKind, DeviceRiskNetworkKindSource } from './types';
 
 const RID = `dre_${'a'.repeat(22)}`;
 
@@ -49,6 +50,18 @@ describe('DeviceRisk', () => {
     expect((await new DeviceRisk(http).searchEvents()).nextCursor).toBeNull();
     expect(http.get).toHaveBeenLastCalledWith('/device-risk/events', {});
     await expect(new DeviceRisk(http).searchEvents({ limit: 101 })).rejects.toBeInstanceOf(TouchqueConfigError);
+  });
+
+  test('searchEvents() sends the network filters: networkKind as given (an open list), shared only as true or false', async () => {
+    const http = fakeHttp();
+    (http.get as any).mockResolvedValue({ events: [], nextCursor: null });
+    const dr = new DeviceRisk(http);
+    await dr.searchEvents({ networkKind: 'education', shared: false, stepUp: true });
+    expect(http.get).toHaveBeenLastCalledWith('/device-risk/events', { networkKind: 'education', shared: false, stepUp: true });
+    await dr.searchEvents({ networkKind: 'a_newer_kind', shared: true }); // a kind a newer server knows goes as it is
+    expect(http.get).toHaveBeenLastCalledWith('/device-risk/events', { networkKind: 'a_newer_kind', shared: true });
+    await dr.searchEvents({ networkKind: '', shared: 'true' as never });
+    expect(http.get).toHaveBeenLastCalledWith('/device-risk/events', {});
   });
 
   test('one line with the form field: missing, empty or made up is sent as it is and answered, never thrown', async () => {
@@ -103,6 +116,55 @@ describe('DeviceRisk', () => {
     expect(r.network).toEqual(network);
     expect(r.velocity).toMatchObject({ identifications1h: 2 });
     expect(r.bot).toEqual({ result: 'suspected', reasons: ['pointer_synthetic'] });
+  });
+
+  test('the network kind, the shared-address counts and AI agents on the page come through as sent, on check(), getEvent() and searchEvents()', async () => {
+    const network: DeviceRiskNetwork = {
+      countryCode: 'DE', region: null, city: 'Berlin', accuracyKm: 20, timeZone: 'Europe/Berlin', asn: 64500, asnOrg: 'Example University',
+      type: 'isp', tor: false, hosting: false, hostingProvider: null, proxy: false, timezoneMismatch: false,
+      kind: 'education', kindSource: 'network', vpn: false, shared: true, sharedVisitors24h: 100, sharedAccounts24h: 10, lookAlikeMatching: false,
+    };
+    const bot: DeviceRiskBot = {
+      result: 'detected',
+      reasons: ['tool_claude_agent', 'agent_pace', 'headless_window', 'emulator', 'cdp', 'cdp_input', 'input_no_focus', 'insert_text_bulk', 'scripted_click'],
+      type: 'ai_agent', tools: ['claude_agent', 'comet_agent', 'genspark_agent', 'browser_use', 'stagehand', 'skyvern'], agent: null, input: ['agent_pace'],
+    };
+    const r = parseDeviceRiskCheck({ report: 'ok', network, bot });
+    expect(r.network).toEqual(network);
+    expect(r.bot).toEqual(bot);
+    // A relay, a VPN company and a kind a newer server adds come through; not classified is null.
+    const relay = parseDeviceRiskCheck({ network: { ...network, type: 'relay', kind: 'relay', kindSource: 'address', shared: null, sharedVisitors24h: null, sharedAccounts24h: null, lookAlikeMatching: null } }).network;
+    expect(relay).toMatchObject({ type: 'relay', kind: 'relay', kindSource: 'address', shared: null, sharedVisitors24h: null, lookAlikeMatching: null });
+    expect(parseDeviceRiskCheck({ network: { ...network, kind: 'vpn', vpn: true, proxy: true } }).network).toMatchObject({ kind: 'vpn', vpn: true, proxy: true });
+    expect(parseDeviceRiskCheck({ network: { ...network, kind: 'a_newer_kind', kindSource: 'a_newer_source' } }).network).toMatchObject({ kind: 'a_newer_kind', kindSource: 'a_newer_source' });
+    expect(parseDeviceRiskCheck({ network: { ...network, kind: null, kindSource: null, vpn: null } }).network).toMatchObject({ kind: null, kindSource: null, vpn: null });
+    // An older server's network: the new fields stay absent, never made up.
+    const older = { countryCode: 'CH', region: null, city: null, accuracyKm: null, timeZone: null, asn: 3303, asnOrg: 'Swisscom', type: 'isp', tor: false, hosting: false, hostingProvider: null, timezoneMismatch: false };
+    const o = parseDeviceRiskCheck({ network: older }).network!;
+    expect(o).toEqual(older);
+    for (const k of ['kind', 'kindSource', 'vpn', 'shared', 'sharedVisitors24h', 'sharedAccounts24h', 'lookAlikeMatching', 'proxy'] as const) expect(o).not.toHaveProperty(k);
+    // getEvent() and each searchEvents() item hand back the API's network and bot as they came.
+    const http = fakeHttp();
+    const dr = new DeviceRisk(http);
+    (http.get as any).mockResolvedValueOnce({ requestId: RID, visitorId: 'tqv_x', network, bot });
+    expect(await dr.getEvent(RID)).toMatchObject({ network, bot });
+    (http.get as any).mockResolvedValueOnce({ events: [{ requestId: RID, network, bot }], nextCursor: null, from: 'f', to: 't' });
+    expect((await dr.searchEvents({ networkKind: 'education' })).events[0]).toEqual({ requestId: RID, network, bot });
+  });
+
+  test('the types take every network kind and source, AI-agent tool and bot reason the API sends today', () => {
+    // Compile-time: a value missing from a closed union (tools, reasons, type) fails `tsc`; kind and kindSource are open lists.
+    const kinds: DeviceRiskNetworkKind[] = ['residential', 'mobile_carrier', 'education', 'business', 'public_wifi', 'hosting', 'proxy', 'vpn', 'tor', 'relay', 'unknown'];
+    const sources: DeviceRiskNetworkKindSource[] = ['address', 'network', 'mixed', 'network_open', 'name'];
+    const tools: DeviceRiskBotTool[] = ['selenium', 'playwright', 'puppeteer', 'phantomjs', 'nightmare', 'headless_chrome', 'claude_agent', 'comet_agent', 'genspark_agent', 'browser_use', 'stagehand', 'skyvern'];
+    const reasons: DeviceRiskBotReason[] = [
+      'webdriver', 'headless', 'agent_verified', 'pointer_synthetic', 'input_synthetic', 'agent_pace', 'zero_window', 'headless_window', 'emulator', 'soft_gpu',
+      'cdp', 'cdp_input', 'input_no_focus', 'insert_text_bulk', 'scripted_click', 'agent_unverified', 'agent_claimed', ...tools.map((t) => `tool_${t}` as const),
+    ];
+    const types: DeviceRiskNetwork['type'][] = ['isp', 'hosting', 'tor', 'relay', 'unknown'];
+    expect([kinds.length, sources.length, tools.length, reasons.length, types.length]).toEqual([11, 5, 12, 29, 5]);
+    // The runtime list is the API's, in its order.
+    expect(DEVICE_RISK_NETWORK_KINDS).toEqual(kinds);
   });
 
   test('the suspect score and the account\'s device come through; junk is null', () => {
@@ -196,5 +258,15 @@ describe('TouchqueDeviceRisk', () => {
 
   test('the Device risk webhook event names', () => {
     expect(DeviceRiskWebhookEvents).toEqual({ DEVICE_RISK_SIGNAL: 'DEVICE_RISK_SIGNAL', DEVICE_RISK_ALERT: 'DEVICE_RISK_ALERT' });
+  });
+
+  test('the visitor\'s applied mark comes through; anything but trusted or step_up reads as null, absent stays absent', () => {
+    const visitor = { firstSeenAt: 'f', lastSeenAt: 'l', seenCount: 2, status: 'trusted', labels: {}, matchedBy: 'key' };
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor: { ...visitor, mark: 'trusted' } }).visitor?.mark).toBe('trusted');
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor: { ...visitor, status: 'step_up', mark: 'step_up' } }).visitor?.mark).toBe('step_up');
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor: { ...visitor, mark: 'blocked' } }).visitor).toMatchObject({ status: 'trusted', mark: null });
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor: { ...visitor, mark: null } }).visitor?.mark).toBeNull();
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor }).visitor).not.toHaveProperty('mark');
+    expect(parseDeviceRiskCheck({ report: 'ok', visitor: 'x' }).visitor).toBeNull();
   });
 });

@@ -87,10 +87,11 @@ export interface DeviceRiskSignal {
    * `device_report_replayed`, `device_private_window` (context only), `device_step_up_by_admin`,
    * `device_identification_missing` (the page sent no identification, or one that does not verify),
    * `device_pointer_synthetic` (the pointer or a finger moved like software), `device_new_storage_burst`
-   * and `device_network_signup_burst` (many new browsers, or sign-ups, in a day from phones like this
-   * one on this network), `device_input_synthetic` (typed or clicked like software) and
-   * `device_ai_agent` (an AI agent or bot by its own signature or user agent); these two ask for a
-   * number-matched step-up only, never a block. The abuse codes your server's activity raised
+   * and `device_network_signup_burst` (many new browsers, or sign-ups, in a day on this network from
+   * devices like this one: phones, or identical computers where look-alikes are not joined),
+   * `device_input_synthetic` (typed or clicked like software) and `device_ai_agent` (an AI agent or
+   * bot by its own signature or user agent, or an AI agent's marks on the page it drives); these two
+   * ask for a number-matched step-up only, never a block. The abuse codes your server's activity raised
    * (`abuse_card_testing`…, see `activity()`) are carried for 24 hours too. New codes are added in
    * minor versions.
    */
@@ -110,10 +111,51 @@ export interface DeviceRiskVisitor {
   seenCount: number;
   /** Your admin's mark. */
   status: 'none' | 'trusted' | 'step_up';
+  /**
+   * The mark actually applied to this identification: `step_up` always, `trusted` only when the
+   * browser matched by its stored key or id (never by traits); null when none applied. Absent from
+   * older servers.
+   */
+  mark?: 'trusted' | 'step_up' | null;
   labels: Record<string, unknown>;
   matchedBy?: DeviceRiskMatchedBy;
   sealed?: boolean;
 }
+
+/**
+ * The kind of network an address is on, from its network (ASN) and Touchque's own lists:
+ * `residential` (a home or office line; a provider that serves homes, offices and mobile on one
+ * network is `residential` with kindSource `mixed`), `mobile_carrier`, `education` (a school or
+ * university), `business` (a company or an institution), `public_wifi`, `hosting`, `proxy` (a
+ * proxy company's own network), `vpn` (a VPN company's own network), `tor`, `relay` (Apple's
+ * iCloud Private Relay) or `unknown`. A VPN, hosting, a proxy company, Tor and a relay always win
+ * over a place.
+ *
+ * An open list: new values may be added in minor versions. They come through as they are (the
+ * type takes any string), so treat a value you do not know like `unknown`.
+ */
+export type DeviceRiskNetworkKind =
+  | 'residential'
+  | 'mobile_carrier'
+  | 'education'
+  | 'business'
+  | 'public_wifi'
+  | 'hosting'
+  | 'proxy'
+  | 'vpn'
+  | 'tor'
+  | 'relay'
+  | 'unknown'
+  | (string & {});
+
+/**
+ * Where `network.kind` came from: `address` (an address list: Tor, the relay, a cloud's published
+ * ranges), `network` (Touchque's list of networks), `mixed` (a provider of homes, offices and mobile
+ * on one network), `network_open` (an open community network anyone can join, such as Freifunk or
+ * NYC Mesh: `public_wifi`, never treated as a school, company or Wi-Fi place) or `name` (the
+ * operator's name only: shown, never used for a decision). New values may be added in minor versions.
+ */
+export type DeviceRiskNetworkKindSource = 'address' | 'network' | 'mixed' | 'network_open' | 'name' | (string & {});
 
 /** The address as the risk engine saw it for an event: the place (never coordinates), the operator, the kind of network. */
 export interface DeviceRiskNetwork {
@@ -126,13 +168,63 @@ export interface DeviceRiskNetwork {
   asn: number | null;
   /** The network operator. */
   asnOrg: string | null;
-  /** `hosting`: a cloud or hosting network (scripts, proxies and many VPNs come from one). */
-  type: 'isp' | 'hosting' | 'tor' | 'unknown';
+  /**
+   * `hosting`: a cloud or hosting network (scripts, proxies and many VPNs come from one);
+   * `relay`: Apple's iCloud Private Relay, shared by many Apple users (never treated as a VPN,
+   * hosting or a bad address). `kind` tells the kind of network in more detail.
+   */
+  type: 'isp' | 'hosting' | 'tor' | 'relay' | 'unknown';
   tor: boolean;
   hosting: boolean;
   hostingProvider: string | null;
+  /**
+   * The address was reported as a proxy in the last 30 days (public proxy lists). Context: often a
+   * home or school line resold to a proxy network, so the visitor may not be using it; the suspect
+   * score counts it little (`network_proxy`, 6 points). The proxy list includes IP2Proxy LITE data
+   * available from https://lite.ip2location.com. Absent on older servers.
+   */
+  proxy?: boolean;
   /** The browser's clock is 2 h or more off the address's time zone: a VPN or proxy in another country. */
   timezoneMismatch: boolean | null;
+  /**
+   * The kind of network (an open list, see `DeviceRiskNetworkKind`). null: not classified (an
+   * identification from before this field existed). It adds no points to the suspect score except
+   * `vpn` and `proxy`. Absent on older servers.
+   */
+  kind?: DeviceRiskNetworkKind | null;
+  /** Where `kind` came from; null with no kind. Absent on older servers. */
+  kindSource?: DeviceRiskNetworkKindSource | null;
+  /** A VPN company's own address (`kind` `vpn`; the suspect score's `network_vpn`, 10 points). null: not classified. Absent on older servers. */
+  vpn?: boolean | null;
+  /**
+   * Many browsers used this address on your pages in the last 24 hours: 10 or more, or 5 or more
+   * accounts from 3 or more browsers. Usually a school, an office, a cafe or a mobile operator;
+   * sometimes one person with many private windows. Context only (`network_shared`, 0 points). It
+   * describes the identification's own address: null when the answer is about another address, or
+   * the address was not counted. Absent on older servers.
+   */
+  shared?: boolean | null;
+  /**
+   * At least this many browsers on the identification's own address on your pages in 24 hours: a
+   * floor, one of 1, 2, 5, 10, 100 or 1000, never an exact count. null when not counted, or the
+   * answer is about another address. Absent on older servers.
+   */
+  sharedVisitors24h?: number | null;
+  /**
+   * At least this many accounts on the identification's own address on your pages in 24 hours: a
+   * floor, one of 1, 2, 5, 10, 100 or 1000. null when none or not counted, or the answer is about
+   * another address. Absent on older servers.
+   */
+  sharedAccounts24h?: number | null;
+  /**
+   * `false`: this computer was recognised only by its own key, cookie or stored id, never because it
+   * looks like another one: identical computers were in use on its address at the same time, or the
+   * network is a school, company or public Wi-Fi network on Touchque's list (`network_look_alike_off`,
+   * 0 points). `true`: look-alike matching was allowed. null: not decided (a phone, a tablet or
+   * Safari, which are never matched by look-alike; no address; or the answer is about another
+   * address). Absent on older servers.
+   */
+  lookAlikeMatching?: boolean | null;
 }
 
 /** The visitor's counts: the risk engine's (accounts, sign-ups, countries, stored-id resets) and Touchque's identifications. */
@@ -146,14 +238,27 @@ export interface DeviceRiskVelocity {
   identifications24h: number | null;
 }
 
-/** An automation tool whose marks were on the page. */
+/**
+ * An automation tool or an AI agent whose marks were on the page: the automation tools
+ * `selenium`, `playwright`, `puppeteer`, `phantomjs`, `nightmare` and `headless_chrome`, and the
+ * AI agents `claude_agent` (the Claude app's browser or Claude in Chrome), `comet_agent`
+ * (Perplexity Comet), `genspark_agent` (Genspark), `browser_use` (Browser Use), `stagehand`
+ * (Stagehand) and `skyvern` (Skyvern). An AI agent drives the person's own browser. New tools are
+ * added in minor versions.
+ */
 export type DeviceRiskBotTool =
   | 'selenium'
   | 'playwright'
   | 'puppeteer'
   | 'phantomjs'
   | 'nightmare'
-  | 'headless_chrome';
+  | 'headless_chrome'
+  | 'claude_agent'
+  | 'comet_agent'
+  | 'genspark_agent'
+  | 'browser_use'
+  | 'stagehand'
+  | 'skyvern';
 
 /** What the risk engine found in the page's input summary. */
 export type DeviceRiskBotInput =
@@ -163,18 +268,41 @@ export type DeviceRiskBotInput =
   | 'center_press'
   | 'agent_pace';
 
-/** Why `bot.result` is what it is. Detected reasons come first, then the suspected ones. */
+/**
+ * Why `bot.result` is what it is. Detected reasons come first, then the suspected ones.
+ * - detected: `webdriver`, `headless`, `tool_<name>` (a `DeviceRiskBotTool`'s marks on the page,
+ *   like `tool_playwright` or `tool_claude_agent`), `agent_verified`;
+ * - moved, typed or paced like software: `pointer_synthetic`, `input_synthetic`, `agent_pace`;
+ * - the browser's surroundings: `zero_window`, `headless_window` (headless Chrome's default
+ *   window: an 800x600 screen and no browser frame around the page), `emulator` (an Android
+ *   emulator that names itself in the graphics renderer);
+ * - signs that software drives the page: `cdp` (the DevTools protocol attached: automation, an AI
+ *   agent, or developer tools left open), `cdp_input` (a held mouse button with no pressure: only the
+ *   protocol sends it), `input_no_focus` (a click or key into a page that was not in front),
+ *   `insert_text_bulk` (text that arrived whole, no key pressed), `scripted_click` (a form sent
+ *   with no click or key at all);
+ * - `agent_unverified`, `agent_claimed`: an agent whose signature did not verify, or one that
+ *   names itself by its user agent only;
+ * - `soft_gpu` (software graphics), only next to another reason.
+ * New reasons are added in minor versions.
+ */
 export type DeviceRiskBotReason =
   | 'webdriver'
   | 'headless'
   | 'pointer_synthetic'
   | 'zero_window'
+  | 'headless_window'
+  | 'emulator'
   | 'soft_gpu'
   | `tool_${DeviceRiskBotTool}`
   | 'agent_verified'
   | 'input_synthetic'
   | 'agent_pace'
   | 'cdp'
+  | 'cdp_input'
+  | 'input_no_focus'
+  | 'insert_text_bulk'
+  | 'scripted_click'
   | 'agent_unverified'
   | 'agent_claimed';
 
@@ -192,17 +320,26 @@ export interface DeviceRiskBotAgent {
 
 /** One answer to "a bot?", summing up the signals (the risk engine still decides). */
 export interface DeviceRiskBot {
-  /** `detected`: the browser says it is driven (webdriver, headless, an automation tool's marks, a verified agent); `suspected`: the pointer moved or the keys were typed like software, a zero-size window, software graphics. */
+  /**
+   * `detected`: the browser says it is driven (webdriver, headless, an automation tool's or an AI
+   * agent's marks on the page, a verified agent); `suspected`: signs that point that way (the pointer
+   * moved or the keys were typed like software, a zero-size window, software graphics, the DevTools
+   * protocol attached, a press with no pressure, a click or key into a page that was not in front,
+   * text with no key pressed, a form sent with no click or key, an agent by its user agent only).
+   */
   result: 'detected' | 'suspected' | 'not_detected';
   /** Detected reasons first, then the suspected ones. New reasons are added in minor versions. */
   reasons: DeviceRiskBotReason[];
   /**
-   * `ai_agent`: an AI agent or bot by its own identity, or a pause before every step;
+   * `ai_agent`: an AI agent or bot by its own identity or its marks on the page, or a pause before every step;
    * `automation`: a driven browser (an automation tool's marks, webdriver, headless, a server's software graphics);
    * `script`: moved or typed like software in a browser that shows no driver. Absent on older servers.
    */
   type?: 'ai_agent' | 'automation' | 'script' | null;
-  /** The automation tools whose marks were on the page. Absent on older servers. */
+  /**
+   * The automation tools and AI agents whose marks were on the page (`claude_agent`: the Claude
+   * app's browser or Claude in Chrome; `comet_agent`: Perplexity Comet). Absent on older servers.
+   */
   tools?: DeviceRiskBotTool[];
   /** The agent that named itself (Web Bot Auth signature or user agent); null when none did. Absent on older servers. */
   agent?: DeviceRiskBotAgent | null;
@@ -270,6 +407,18 @@ export interface DeviceRiskSearchOptions {
   account?: string;
   visitorId?: string;
   requestId?: string;
+  /**
+   * The kind of network (`network.kind`). It matches only identifications classified since the
+   * field exists: older ones have none. An unknown value is a 400 `invalid_network_kind`. Older
+   * servers ignore it.
+   */
+  networkKind?: DeviceRiskNetworkKind;
+  /**
+   * true: only identifications whose own address was shared (`network.shared`); false: only the
+   * ones counted and not shared. An identification that was not counted matches neither. Older
+   * servers ignore it.
+   */
+  shared?: boolean;
   /** The previous page's `nextCursor`, as it came. */
   cursor?: string | null;
   /** 1 to 100, default 25. */
@@ -433,4 +582,221 @@ export interface DeviceRiskActivityResult {
   pathClass?: DeviceRiskPathClass;
   /** The abuse codes this activity raised now (shadow: act on them yourself if you want, e.g. stop taking cards). */
   signals: DeviceRiskAbuseSignal[];
+}
+
+// ── Bot check: one visitor request, checked from your server ────────────────
+
+/** The HTTP version of the visitor's request. */
+export type DeviceRiskHttpVersion = '1.0' | '1.1' | '2' | '3';
+
+/**
+ * The visitor request's headers, as your server got them:
+ * - `[name, value]` pairs in the order received (best: the order is a sign too);
+ * - Node's `rawHeaders` as it is (`[name, value, name, value, …]`), also in order;
+ * - an object `{ name: value }` (Node's `req.headers`), a Fetch API `Headers` or a `Map`:
+ *   sent as an object, with the order unknown (a `Headers` sorts by name).
+ */
+export type DeviceRiskBotCheckHeaders =
+  | Iterable<readonly string[]>
+  | readonly string[]
+  | { readonly [name: string]: string | number | readonly string[] | undefined };
+
+/** What your edge saw of the visitor's TLS connection, when it can tell (Node alone cannot). */
+export interface DeviceRiskBotCheckTls {
+  /** The cipher suites the visitor offered, as your edge writes them. */
+  ciphers?: string;
+  /** The JA4 fingerprint of the visitor's TLS hello. */
+  ja4?: string;
+}
+
+/** `botCheck(request)` from any framework: one visitor request as plain data. */
+export interface DeviceRiskBotCheckRequest {
+  /**
+   * The visitor's IPv4 or IPv6 address, as your server saw it: behind a proxy or a
+   * load balancer, the visitor's, not the proxy's. Required.
+   */
+  ip: string;
+  /**
+   * The visitor request's headers (see `DeviceRiskBotCheckHeaders`); `[]` for a request
+   * that had none. Authorization, Cookie, Proxy-Authorization, X-Api-Key and Set-Cookie go
+   * with empty values (their names stay, for the order). At most 100 are sent (the rest is
+   * left out), a name is cut to 128 characters and a value to 4096, and `truncated: true`
+   * says so.
+   */
+  headers: DeviceRiskBotCheckHeaders;
+  /** The request method (`GET`, `POST`…); one that is not 1 to 16 letters is left out. */
+  method?: string;
+  /**
+   * The full URL, like `https://shop.example.com/sign-in`, or its path. Only the host and
+   * path are sent: the query string never leaves your server.
+   */
+  url?: string;
+  /**
+   * The HTTP version the visitor spoke to your edge, only when your edge (load balancer,
+   * CDN) tells you: `'1.0'`, `'1.1'`, `'2'` or `'3'` (`'HTTP/2.0'` and `'h2'` read as `'2'`);
+   * anything else is left out. Never your server's own: behind a proxy that is the proxy's
+   * connection, not the visitor's.
+   */
+  httpVersion?: string;
+  /** What your edge saw of the visitor's TLS, when it tells you: only `ciphers` and `ja4` are sent. */
+  tls?: DeviceRiskBotCheckTls;
+}
+
+/**
+ * The parts of a Node or Express request the bot check reads (Fastify's `request` and
+ * Koa's `ctx` work too). An `IncomingMessage`, an Express `Request` and an HTTP/2
+ * `Http2ServerRequest` fit it as they are.
+ */
+export interface DeviceRiskNodeRequest {
+  /** The headers in the order received, `[name, value, name, value, …]`. */
+  rawHeaders?: readonly string[];
+  /** The headers by lowercase name: read only when `rawHeaders` is missing (order unknown). */
+  headers?: { readonly [name: string]: string | readonly string[] | undefined };
+  method?: string;
+  /** The path and query string (the query string is never sent). */
+  url?: string;
+  /** Express: the path before any router mount, with the query string (never sent). */
+  originalUrl?: string;
+  /** Express: the visitor's address, with your `trust proxy` setting. Else the socket's address is used. */
+  ip?: string;
+  /** Express: `http` or `https`, with your `trust proxy` setting. */
+  protocol?: string;
+  /** HTTP/2: the scheme. */
+  scheme?: string;
+  /** HTTP/2: the host (an HTTP/2 request has no Host header). */
+  authority?: string;
+  socket?: { remoteAddress?: string; encrypted?: boolean } | null;
+}
+
+/** What `botCheck()` sends (`toDeviceRiskBotCheckBody()` shows it): the API's request. */
+export type DeviceRiskBotCheckBody = {
+  ip: string;
+  /** `[name, value]` pairs in the order received, or an object when the order is unknown. */
+  headers: Array<[string, string]> | Record<string, string>;
+  method?: string;
+  /** Host and path only. */
+  url?: string;
+  httpVersion?: DeviceRiskHttpVersion;
+  tls?: DeviceRiskBotCheckTls;
+  /** Set when headers were left out or cut to the API's limits (a sign in itself). */
+  truncated?: true;
+};
+
+/**
+ * `detected`: a bot for sure (it names itself, or it is an HTTP library or a headless
+ * browser); `suspected`: signs point to automation; `not_detected`: none seen.
+ */
+export type DeviceRiskBotResult = 'detected' | 'suspected' | 'not_detected' | (string & {});
+
+/**
+ * What kind of bot. New kinds are added in minor versions and come through as they are
+ * (the type takes any string for them).
+ * - `ai_agent`: an AI agent doing a task for a person (it browses, fills in forms);
+ * - `ai_assistant`: an AI assistant fetching a page a person asked about (ChatGPT-User);
+ * - `ai_crawler`: collects pages for AI models (GPTBot);
+ * - `ai_search`: indexes pages for an AI search engine (OAI-SearchBot);
+ * - `search_crawler`: a search engine's crawler (Googlebot);
+ * - `link_preview`: fetches a shared link to show its preview (facebookexternalhit);
+ * - `seo`: an SEO tool; `monitoring`: an uptime or speed monitor; `archiver`: a web archive;
+ *   `feed_reader`: an RSS or Atom reader; `security_scanner`: a vulnerability scanner;
+ * - `http_client`: an HTTP library or command-line tool (curl, python-requests);
+ * - `headless_browser`: a browser with no screen (HeadlessChrome);
+ * - `automation`: other automation tools.
+ */
+export type DeviceRiskBotCategory =
+  | 'ai_agent'
+  | 'ai_assistant'
+  | 'ai_crawler'
+  | 'ai_search'
+  | 'search_crawler'
+  | 'link_preview'
+  | 'seo'
+  | 'monitoring'
+  | 'archiver'
+  | 'feed_reader'
+  | 'security_scanner'
+  | 'http_client'
+  | 'headless_browser'
+  | 'automation'
+  | (string & {});
+
+/**
+ * Is the bot who it says it is?
+ * - `verified`: yes, proven by its operator's own signature, published addresses or reverse DNS;
+ * - `unverified`: a spoofed name. It claims a bot whose operator publishes a way to check,
+ *   and that check failed (for example "ChatGPT-User" from an address OpenAI does not list);
+ * - `claimed`: a name its operator gives no way to check, or one Touchque cannot check right now.
+ */
+export type DeviceRiskBotIdentity = 'verified' | 'unverified' | 'claimed' | (string & {});
+
+/**
+ * What proved the identity: `signature` (a Web Bot Auth signature, checked against the
+ * operator's published keys), `ip_list` (an address the operator publishes), `reverse_dns`
+ * (the address's name, confirmed both ways) or `asn` (the operator's own network).
+ */
+export type DeviceRiskBotVerifiedBy = 'signature' | 'ip_list' | 'reverse_dns' | 'asn' | (string & {});
+
+export type DeviceRiskBotConfidence = 'high' | 'medium' | 'low' | (string & {});
+
+/**
+ * What Touchque would do, as advice in shadow: Touchque never enforces it, your server decides.
+ * - `allow`: a verified bot, a declared crawler, assistant or other bot Touchque cannot
+ *   check, or no bot;
+ * - `block`: a spoofed name (identity `unverified`, or a signature that failed);
+ * - `challenge`: an AI agent that only names itself (it acts for a person: ask that person,
+ *   as a sign-in page's number-matched approval does), undeclared automation (an HTTP library,
+ *   a headless browser, a browser claim that contradicts itself) or a suspected bot.
+ */
+export type DeviceRiskBotSuggestion = 'allow' | 'block' | 'challenge' | (string & {});
+
+/** One sign the bot check saw. */
+export interface DeviceRiskBotCheckReason {
+  /** A stable code for your own rules and reports. New codes are added in minor versions. */
+  code: string;
+  /** One English sentence a fraud team reads. */
+  text: string;
+}
+
+/** Which bot it is, and how sure Touchque is. */
+export interface DeviceRiskBotCheckBot {
+  result: DeviceRiskBotResult;
+  /** What kind of bot; null when none was seen. */
+  category: DeviceRiskBotCategory | null;
+  /** Who runs it, like `OpenAI`; null when unknown. */
+  provider: string | null;
+  /** Its name, like `ChatGPT-User`; null when unknown. */
+  name: string | null;
+  /** `verified`, `unverified` (a spoofed name) or `claimed`; null when no bot named itself. */
+  identity: DeviceRiskBotIdentity | null;
+  /** What proved a `verified` identity; null otherwise. */
+  verifiedBy: DeviceRiskBotVerifiedBy | null;
+  confidence: DeviceRiskBotConfidence | null;
+  /** The stable id of the rule that decided, like `directory.chatgpt_user` or `http_client.curl`; null when none did. */
+  rule: string | null;
+  /** Every sign seen, each with a sentence. */
+  reasons: DeviceRiskBotCheckReason[];
+}
+
+/** The address's network, from Touchque's own data. */
+export interface DeviceRiskBotCheckNetwork {
+  asn: number | null;
+  /** The network operator. */
+  asnOrg: string | null;
+  countryCode: string | null;
+  /** A cloud or hosting network (scripts and many proxies come from one); null when unknown. */
+  hosting: boolean | null;
+}
+
+/**
+ * The bot check's answer. Fields and values a newer Touchque adds come through as they
+ * are; this version of the SDK does not type them.
+ */
+export interface DeviceRiskBotCheckResult {
+  bot: DeviceRiskBotCheckBot;
+  /** null when Touchque cannot tell. */
+  network: DeviceRiskBotCheckNetwork | null;
+  /** Advice in shadow: Touchque never enforces it. */
+  suggestion: DeviceRiskBotSuggestion;
+  /** The version of Touchque's bot rules that answered, like `2026.11.25-1` (for your reports). */
+  rulesVersion: string | null;
 }

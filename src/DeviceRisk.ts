@@ -20,20 +20,28 @@
 // verdict (`report: 'missing' | 'unknown' | 'expired'`, the signal
 // device_identification_missing), never an exception: a page without the
 // tag, or with it blocked, only gets the visitor a step-up.
+//
+// Bots that never run the page (ChatGPT-User, GPTBot, curl, scripts) are checked
+// from your server, one request at a time: `botCheck(req)` (src/botCheck.ts).
 
 import { HttpClient } from './core/HttpClient';
 import { TouchqueConfigError } from './errors';
+import { parseDeviceRiskBotCheck, toDeviceRiskBotCheckBody } from './botCheck';
 import {
   DeviceRiskAbuseSignal,
   DeviceRiskActivityOptions,
   DeviceRiskActivityOutcome,
   DeviceRiskActivityResult,
   DeviceRiskActivityType,
+  DeviceRiskBotCheckRequest,
+  DeviceRiskBotCheckResult,
+  DeviceRiskNodeRequest,
   DeviceRiskCheckOptions,
   DeviceRiskCheckRequest,
   DeviceRiskCheckResult,
   DeviceRiskEvent,
   DeviceRiskEventResult,
+  DeviceRiskNetworkKind,
   DeviceRiskPathClass,
   DeviceRiskSearchOptions,
   DeviceRiskSearchResult,
@@ -52,12 +60,26 @@ export const DEVICE_RISK_PATH_CLASSES: readonly DeviceRiskPathClass[] = ['admin'
 export const DEVICE_RISK_ABUSE_SIGNALS: readonly DeviceRiskAbuseSignal[] = [
   'abuse_card_testing', 'abuse_card_shared', 'abuse_login_failures', 'abuse_probing', 'abuse_otp_pumping', 'abuse_code_guessing',
 ];
+/**
+ * The kinds of network this version knows (`network.kind`, `searchEvents({ networkKind })`). An open
+ * list: new values may be added in minor versions and come through as they are. Absent from older
+ * servers' answers.
+ */
+export const DEVICE_RISK_NETWORK_KINDS: readonly DeviceRiskNetworkKind[] = [
+  'residential', 'mobile_carrier', 'education', 'business', 'public_wifi', 'hosting', 'proxy', 'vpn', 'tor', 'relay', 'unknown',
+];
 
 /** The page's form field as it came: a string, or nothing (Touchque answers `missing`). */
 const fieldValue = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v.slice(0, 64) : null);
 /** The relayed report (`collect()`, a few KB) goes whole: a cut one cannot be decoded. Touchque checks its size. */
 const reportValue = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const objectOrNull = <T>(v: unknown): T | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as T) : null);
+/** The visitor as it came; a `mark` other than `trusted` or `step_up` reads as null (no mark applied). */
+function visitorOf(v: unknown): DeviceRiskCheckResult['visitor'] {
+  const visitor = objectOrNull<NonNullable<DeviceRiskCheckResult['visitor']>>(v);
+  if (!visitor || !('mark' in visitor)) return visitor;
+  return { ...visitor, mark: visitor.mark === 'trusted' || visitor.mark === 'step_up' ? visitor.mark : null };
+}
 
 /** Reads a `POST /device-risk/check` answer, failing toward asking: `stepUp` is true unless it says exactly `false`. */
 export function parseDeviceRiskCheck(raw: unknown): DeviceRiskCheckResult {
@@ -79,7 +101,7 @@ export function parseDeviceRiskCheck(raw: unknown): DeviceRiskCheckResult {
     requestId: typeof body.requestId === 'string' ? body.requestId : null,
     visitorId: typeof body.visitorId === 'string' ? body.visitorId : null,
     confidence: typeof body.confidence === 'number' ? body.confidence : null,
-    visitor: objectOrNull(body.visitor),
+    visitor: visitorOf(body.visitor),
     counts: objectOrNull(body.counts),
     network: objectOrNull(body.network),
     velocity: objectOrNull(body.velocity),
@@ -176,7 +198,9 @@ export class DeviceRisk {
    * of the filters. Pass `nextCursor` back as `cursor` until it is null; do
    * not page by moving `from`/`to`. A search that would read too much is a
    * 422 `search_too_broad`: narrow the range or add a filter. An address is a
-   * filter only: no identification carries one.
+   * filter only: no identification carries one. `networkKind` (the kind of
+   * network) matches only identifications classified since that field exists;
+   * `shared: false` matches only the ones counted and not shared.
    *
    * @example
    * let cursor = null;
@@ -191,11 +215,13 @@ export class DeviceRisk {
     const day = (v: Date | string) => (v instanceof Date ? v.toISOString() : v);
     if (options.from !== undefined) params.from = day(options.from);
     if (options.to !== undefined) params.to = day(options.to);
-    for (const k of ['signal', 'kind', 'origin', 'ip', 'account', 'visitorId', 'requestId'] as const) {
+    // networkKind is not checked here: new kinds may come in a minor version (the API answers 400 invalid_network_kind).
+    for (const k of ['signal', 'kind', 'origin', 'ip', 'account', 'visitorId', 'requestId', 'networkKind'] as const) {
       const v = options[k];
       if (typeof v === 'string' && v) params[k] = v;
     }
     if (typeof options.stepUp === 'boolean') params.stepUp = options.stepUp;
+    if (typeof options.shared === 'boolean') params.shared = options.shared;
     if (typeof options.cursor === 'string' && options.cursor) params.cursor = options.cursor;
     if (options.limit !== undefined) {
       if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 100) throw new TouchqueConfigError('deviceRisk.searchEvents() limit must be 1 to 100');
@@ -273,5 +299,34 @@ export class DeviceRisk {
       ...(o.path && { path: o.path }),
     });
     return parseDeviceRiskActivity(raw);
+  }
+
+  /**
+   * Checks one visitor request for a bot, from your server: no page and no script, so it
+   * sees the bots that never run your page (ChatGPT-User, GPTBot, link previews, curl,
+   * scripts). Pass the Node or Express request as it is, or `{ ip, headers, … }` from any
+   * framework. Touchque answers which bot it is, whether that identity is proven (its
+   * operator's signature, published addresses or reverse DNS, all checked on Touchque's
+   * own servers) and what it would do. A source it cannot reach makes the answer "cannot
+   * tell": never a guess, never a block.
+   *
+   * Sent: the address, the headers in order (Authorization, Cookie, Proxy-Authorization,
+   * X-Api-Key and Set-Cookie with empty values), the method and the host and path (never
+   * the query string); `httpVersion` and `tls` only when you pass what your edge saw.
+   * Touchque keeps nothing of it beyond short-lived keyed-hash counters. No address, or not
+   * one address, throws a `TouchqueConfigError` before anything is sent; what the visitor
+   * sent never does (past 100 headers, long values, over 32 KB: kept to the API's limits,
+   * with `truncated: true`). `toDeviceRiskBotCheckBody(req)` shows the body.
+   *
+   * `bot.identity: 'unverified'` is a spoofed name. `suggestion` is advice in shadow:
+   * Touchque never enforces it.
+   *
+   * @example
+   * const r = await deviceRisk.botCheck(req).catch(() => null); // an error is not a bot: go on
+   * if (r?.suggestion === 'block') return res.status(403).end(); // a spoofed bot name: your call
+   */
+  async botCheck(request: DeviceRiskBotCheckRequest | DeviceRiskNodeRequest, options: Partial<DeviceRiskBotCheckRequest> = {}): Promise<DeviceRiskBotCheckResult> {
+    const raw = await this.http.post<unknown>('/device-risk/bot-check', toDeviceRiskBotCheckBody(request, options));
+    return parseDeviceRiskBotCheck(raw);
   }
 }

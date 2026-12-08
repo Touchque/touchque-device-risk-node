@@ -201,6 +201,29 @@ Touchque server SDK (`@touchque/node`) before reading it.
   `feature: 'device_risk'`) when your organization cannot use Device risk here.
 - `TouchqueNetworkError`: the request never reached Touchque (generally safe to retry).
 
+### Case codes and request ids
+
+Every `TouchqueAPIError` carries two ids, 5xx errors included:
+
+- `err.caseCode`: the code to show your end user, e.g. "Something went wrong. Tell support: OR-7K2P-9QXM". A 5xx answer
+  carries an error case code (`TQ-…` or `OR-…`); a refusal carries its "Why?" code (`K7P-2QX`). It may be undefined.
+- `err.requestId`: the call's `X-Request-Id` (not an identification's `requestId`). Log it with your own error.
+
+Your team can search both in the Touchque dashboard (Reports → Errors). Every API request sends `X-Request-Id`: pass `requestId: () => yourIncomingRequestId` in the config
+to reuse your own id (1-64 of `A-Z a-z 0-9 . _ -`), otherwise the SDK sends `rq_` and 16 random characters.
+A `TouchqueNetworkError` carries the `requestId` it sent.
+
+```ts
+try {
+  result = await deviceRisk.check(requestId, { event: 'sign_in', externalUsername });
+} catch (err) {
+  if (err instanceof TouchqueAPIError) {
+    logger.error({ requestId: err.requestId, caseCode: err.caseCode, status: err.status }, 'Touchque call failed');
+  }
+  throw err;
+}
+```
+
 ## License
 
 MIT

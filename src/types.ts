@@ -16,6 +16,13 @@ export interface TouchqueDeviceRiskConfig {
   baseUrl?: string;
   /** Request timeout in ms (default: 10000). */
   timeout?: number;
+  /**
+   * Your own request id for the current call, sent as `X-Request-Id` so Touchque's error
+   * reports and your logs share one id. Called once per API request; return your incoming
+   * request's id (1-64 of `A-Z a-z 0-9 . _ -`). When it is absent, returns nothing or returns
+   * an invalid id, the SDK sends `rq_` and 16 random characters.
+   */
+  requestId?: () => string | null | undefined;
 }
 
 export interface TouchqueErrorData {
@@ -24,8 +31,13 @@ export interface TouchqueErrorData {
   code?: string;
   /** Seconds to wait before retrying (429). */
   retryAfter?: number;
-  /** "Why?" case code of a refusal (`K7P-2QX`), to show the user. */
+  /**
+   * The code to show the user: a refusal's "Why?" case code (`K7P-2QX`), or on a 5xx the
+   * error's case code (`TQ-7K2P-9QXM`, `OR-7K2P-9QXM`) that Touchque support looks up.
+   */
   caseCode?: string;
+  /** The `X-Request-Id` of the call: Touchque's answer header, else a 5xx body's, else the one sent. Log it. */
+  requestId?: string;
   /** The feature a `feature_not_in_plan` / `feature_read_only` / `feature_off` refusal is about (`device_risk`). */
   feature?: string;
 }

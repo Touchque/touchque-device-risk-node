@@ -21,7 +21,7 @@ export * from './botCheck';
 export { DEFAULT_BASE_URL } from './core/HttpClient';
 
 /** The SDK's version, as published on npm. */
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 function resolveConfig(config: Partial<TouchqueDeviceRiskConfig>): TouchqueDeviceRiskConfig {
   const env = typeof process !== 'undefined' ? process.env : {};
